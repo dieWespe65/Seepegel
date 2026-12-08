@@ -19,6 +19,12 @@ svg text{fill:var(--muted);font-size:11px}
 button{padding:6px 14px;border-radius:8px;border:1px solid var(--grid);background:var(--card);color:var(--text);cursor:pointer}
 button[aria-pressed=true]{background:var(--line);color:#fff}
 a{color:var(--line)}
+.long{margin-top:12px;border-top:1px solid var(--grid);padding-top:10px}
+.row{display:grid;grid-template-columns:44px 1fr 64px;gap:8px;align-items:center;font-size:.8rem;margin:3px 0}
+.bar{position:relative;height:10px;background:var(--grid);border-radius:5px}
+.dot{position:absolute;top:-1px;width:12px;height:12px;margin-left:-6px;border-radius:50%;background:var(--muted)}
+.now .dot{background:var(--line)}
+.row span:last-child{text-align:right}
 </style>
 </head>
 <body>
@@ -41,7 +47,7 @@ const STATIONS = Object.values(LAKES).flat();
 const root = document.getElementById("lakes");
 for (const [lake, list] of Object.entries(LAKES)) {
   root.insertAdjacentHTML("beforeend", `<h2>${lake}</h2><div class="cards">` +
-    list.map(([id,name]) => `<section class="card"><strong>${name}</strong><div id="s${id}">Lade …</div></section>`).join("") + `</div>`);
+    list.map(([id,name]) => `<section class="card"><strong>${name}</strong><div id="s${id}">Lade …</div><div class="long" id="h${id}">Lade Langzeitvergleich …</div></section>`).join("") + `</div>`);
 }
 const day = t => new Date(t).toISOString().slice(0,10);
 const fmt = (s, o) => new Date(s*1000).toLocaleString("de-CH", {timeZone:"Europe/Zurich", ...o});
@@ -92,7 +98,60 @@ document.querySelectorAll("button").forEach(b=>b.onclick=()=>{
   document.querySelectorAll("button").forEach(o=>o.setAttribute("aria-pressed",o===b));
   load();
 });
+// Langzeitvergleich: Tagesmittel aus dem Archiv von api.existenz.ch.
+// Der Token ist vom Anbieter öffentlich publiziert und kann nur lesen.
+const ARCHIVE="https://influx.konzept.space/api/v2/query?org=api.existenz.ch";
+const TOKEN="0yLbh-D7RMe1sX1iIudFel8CcqCI8sVfuRTaliUp56MgE6kub8-nSd05_EJ4zTTKt0lUzw8zcO73zL9QhC3jtA==";
+
+async function loadHistory() {
+  const flux=`from(bucket: "existenzApi")
+  |> range(start: 2018-01-01T00:00:00Z)
+  |> filter(fn: (r) => r._measurement == "hydro" and r._field == "height")
+  |> filter(fn: (r) => ${STATIONS.map(s=>`r.loc == "${s[0]}"`).join(" or ")})
+  |> aggregateWindow(every: 1d, fn: mean, createEmpty: false, timeSrc: "_start")
+  |> keep(columns: ["_time", "_value", "loc"])`;
+  try {
+    const res=await fetch(ARCHIVE,{method:"POST",
+      headers:{Authorization:"Token "+TOKEN,"Content-Type":"application/json",Accept:"application/csv"},
+      body:JSON.stringify({query:flux,type:"flux",dialect:{header:true,annotations:[]}})});
+    if (!res.ok) throw new Error("HTTP "+res.status);
+    const data={}; let cols=null;
+    for (const line of (await res.text()).split(/\r?\n/)) {
+      const f=line.split(",");
+      if (f.includes("_time")) { cols=f; continue; }
+      if (!cols || f.length<cols.length) continue;
+      const loc=f[cols.indexOf("loc")], t=Date.parse(f[cols.indexOf("_time")]), v=parseFloat(f[cols.indexOf("_value")]);
+      if (Number.isFinite(t) && Number.isFinite(v)) (data[loc] ||= []).push([t,v]);
+    }
+    for (const [id] of STATIONS) renderHistory(id, data[id]||[]);
+  } catch (e) {
+    for (const [id] of STATIONS) document.getElementById("h"+id).textContent="Langzeitvergleich konnte nicht geladen werden ("+e.message+").";
+  }
+}
+
+// Pro Jahr: Mittel der 7 Tage bis zum heutigen Kalendertag, damit alle Jahre gleich behandelt werden
+function renderHistory(id, rows) {
+  const el=document.getElementById("h"+id), now=new Date(), years=[];
+  for (let y=2018; y<=now.getUTCFullYear(); y++) {
+    const end=Date.UTC(y,now.getUTCMonth(),now.getUTCDate());
+    const vals=rows.filter(r=>r[0]<=end && r[0]>end-7*864e5).map(r=>r[1]);
+    if (vals.length) years.push([y, vals.reduce((a,b)=>a+b,0)/vals.length]);
+  }
+  const cur=years.find(y=>y[0]===now.getUTCFullYear()), past=years.filter(y=>y!==cur);
+  if (!cur || !past.length) { el.textContent="Zu wenige Archivdaten für einen Vergleich."; return; }
+  const avg=past.reduce((a,y)=>a+y[1],0)/past.length;
+  const cm=Math.round((cur[1]-avg)*100);
+  const text=cm===0 ? "gleich wie der Durchschnitt" : `${Math.abs(cm)} cm ${cm>0?"über":"unter"} dem Durchschnitt`;
+  const all=years.map(y=>y[1]), lo=Math.min(...all), span=Math.max(...all)-lo;
+  const pos=v=>span ? 3+(v-lo)/span*94 : 50;
+  el.innerHTML=`<strong>Langzeitvergleich</strong><div>${text}</div>
+    <div class="muted">Mittel der letzten 7 Tage, verglichen mit denselben Tagen ${past[0][0]}–${past.at(-1)[0]} (${past.length} Jahre)</div>`+
+    years.slice().reverse().map(([y,v])=>`<div class="row${y===cur[0]?" now":""}"><span>${y}</span><span class="bar"><span class="dot" style="left:${pos(v)}%"></span></span><span>${v.toFixed(2)}</span></div>`).join("")+
+    `<div class="muted">Punkt links = tiefer, rechts = höher · Werte in m ü. M.</div>`;
+}
+
 load();
+loadHistory();
 setInterval(load, 10*60*1000);
 </script>
 </body>
